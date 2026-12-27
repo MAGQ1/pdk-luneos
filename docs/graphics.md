@@ -182,7 +182,11 @@ flick up from the bottom edge still reaches the shell). Once a surface has a
 webOS shell surface, luna-surfacemanager tells it new sizes through that
 surface's `client_size_changed`, not `xdg_toplevel.configure`, so the shim
 passes each size on to SDL2 with `SDL_SetWindowSize`; without that the window
-stays at the size of the card under the status bar and is stretched.
+stays at the size of the card under the status bar and is stretched. SDL2 only
+notes the size of a window it holds for fullscreen, which the compositor's
+first configure makes every one, so the shim takes that state off first (unless
+the mode was set with `SDL_FULLSCREEN`), and it holds back the resize of a
+libdecor window, so `pdk-run` sets `SDL_VIDEO_WAYLAND_ALLOW_LIBDECOR=0`.
 `PDK_NO_FULLSCREEN` turns all of it off.
 
 ## On real hardware

@@ -28,6 +28,16 @@
 // the size to SDL2 (SDL_SetWindowSize), which resizes its EGL window; the GL
 // presenters read the drawable's size at every present.
 //
+// luna-surfacemanager configures every xdg_toplevel as fullscreen, so SDL2
+// flags the window SDL_WINDOW_FULLSCREEN though nobody asked it to, and for
+// such a window SDL_SetWindowSize only notes the size: the window stayed at the
+// 1080x2018 of the card under the status bar, stretched to 1080x2400 on a
+// Pixel 6a. So that flag is taken off first, for a mode set without
+// SDL_FULLSCREEN (card_fullscreen_windowed). And a later configure, sent
+// with the size of old when the card is activated, puts both back: the window's
+// size is compared with the card's at every present. (libdecor holds a resize
+// back in the same way; pdk-run keeps SDL2 from using it.)
+//
 // PDK_NO_FULLSCREEN, set to anything but "0", leaves the card as it is.
 
 #include "card_fullscreen.h"
@@ -168,6 +178,9 @@ static struct {
     void *(*window_from_id)(uint32_t);
     int (*wm_info)(void *, struct wminfo *);
     void (*set_size)(void *, int, int);
+    void (*get_size)(void *, int *, int *);
+    uint32_t (*get_flags)(void *);
+    int (*set_fullscreen)(void *, uint32_t);
 } sdl;
 
 static int sdl_found(void)
@@ -181,6 +194,12 @@ static int sdl_found(void)
         memcpy(&sdl.wm_info, &s, sizeof(s));
         s = sym(lib, "SDL_SetWindowSize");
         memcpy(&sdl.set_size, &s, sizeof(s));
+        s = sym(lib, "SDL_GetWindowSize");
+        memcpy(&sdl.get_size, &s, sizeof(s));
+        s = sym(lib, "SDL_GetWindowFlags");
+        memcpy(&sdl.get_flags, &s, sizeof(s));
+        s = sym(lib, "SDL_SetWindowFullscreen");
+        memcpy(&sdl.set_fullscreen, &s, sizeof(s));
     }
     return sdl.window_from_id && sdl.wm_info;
 }
@@ -189,18 +208,23 @@ static int sdl_found(void)
 
 #define MAX_WINDOWS 8           // window ids looked at: a title has one or two
 #define MAX_TRIES   120         // presents to keep looking after a mode-set
+#define MAX_RESIZES 30          // times in a row a window that will not take a size is given it
+
+#define SDL2_WINDOW_FULLSCREEN 0x1u
 
 static int s_pending;           // presents left to look for windows
 static int s_asked;
+static int s_windowed;          // the mode was set without SDL_FULLSCREEN
 static void *s_display;         // where the state below belongs
 static void *s_queue, *s_shell;
 static int s_no_shell;          // that display has no wl_webos_shell
 // a surface asked already: its shell surface, its SDL2 window's id, and the
-// size the compositor last gave it, not yet handed on (want_w > 0)
+// size the compositor last gave it (card_w > 0 once it has), with how many more
+// times the window may be given it
 static struct asked {
     void *surface, *shell_surface;
     uint32_t window_id;
-    int want_w, want_h;
+    int card_w, card_h, resizes;
 } s_slots[MAX_WINDOWS];
 
 static int verbose(void)
@@ -258,8 +282,9 @@ static void ss_size(void *data, void *ss, int32_t w, int32_t h)
     struct asked *a = data;
     if (w <= 0 || h <= 0 || w > 16384 || h > 16384)
         return;
-    a->want_w = w;
-    a->want_h = h;
+    a->card_w = w;
+    a->card_h = h;
+    a->resizes = MAX_RESIZES;
 }
 
 static void ss_close(void *data, void *ss)
@@ -375,16 +400,30 @@ void card_fullscreen_mode_set(void)
         s_pending = MAX_TRIES;
 }
 
-// Hand each size the compositor gave on to the window still on that surface.
+void card_fullscreen_windowed(int windowed)
+{
+    s_windowed = windowed;
+}
+
+// Hand each size the compositor gave on to the window still on that surface,
+// until the window has it.
 static void resize_windows(void)
 {
     for (int i = 0; i < MAX_WINDOWS; i++) {
         struct asked *a = &s_slots[i];
-        if (a->want_w <= 0)
+        if (a->card_w <= 0 || a->resizes <= 0)
             continue;
-        const int w = a->want_w, h = a->want_h;
-        a->want_w = a->want_h = 0;
+        const int w = a->card_w, h = a->card_h;
         void *window = sdl.window_from_id ? sdl.window_from_id(a->window_id) : NULL;
+        if (window && sdl.get_size && a->resizes < MAX_RESIZES) {
+            int have_w = 0, have_h = 0;
+            sdl.get_size(window, &have_w, &have_h);
+            if (have_w == w && have_h == h) {
+                a->resizes = MAX_RESIZES - 1;   // it took the size: count afresh
+                continue;
+            }
+        }
+        a->resizes = sdl.get_size ? a->resizes - 1 : 0;
         struct wminfo info;
         memset(&info, 0, sizeof(info));
         info.major = 2;
@@ -393,6 +432,9 @@ static void resize_windows(void)
         if (!window || !sdl.set_size || sdl.wm_info(window, &info) != 1 ||
             info.subsystem != SYSWM_WAYLAND || info.info.wl.surface != a->surface)
             continue;           // that window is gone
+        if (s_windowed && sdl.get_flags && sdl.set_fullscreen &&
+            (sdl.get_flags(window) & SDL2_WINDOW_FULLSCREEN))
+            (void)sdl.set_fullscreen(window, 0);
         sdl.set_size(window, w, h);
         if (verbose())
             (void)fprintf(stderr, "[sdlshim] card is %dx%d: window resized\n", w, h);

@@ -272,6 +272,10 @@ int SDL_GetWindowWMInfo(void *window, struct wminfo *info)
 
 static int resizes;
 static int resized_id, resized_w, resized_h;
+// SDL2's window: a fullscreen one only notes a new size (SDL_SetWindowSize)
+static int have_w, have_h, stubborn;
+static uint32_t window_flags;
+static int unfullscreens;
 
 void SDL_SetWindowSize(void *window, int w, int h);
 void SDL_SetWindowSize(void *window, int w, int h)
@@ -280,6 +284,35 @@ void SDL_SetWindowSize(void *window, int w, int h)
     resized_id = (int)((char *)window - window_handle);
     resized_w = w;
     resized_h = h;
+    if (!(window_flags & 1) && !stubborn) {
+        have_w = w;
+        have_h = h;
+    }
+}
+
+void SDL_GetWindowSize(void *window, int *w, int *h);
+void SDL_GetWindowSize(void *window, int *w, int *h)
+{
+    (void)window;
+    *w = have_w;
+    *h = have_h;
+}
+
+uint32_t SDL_GetWindowFlags(void *window);
+uint32_t SDL_GetWindowFlags(void *window)
+{
+    (void)window;
+    return window_flags;
+}
+
+int SDL_SetWindowFullscreen(void *window, uint32_t flags);
+int SDL_SetWindowFullscreen(void *window, uint32_t flags)
+{
+    (void)window;
+    CHECK(flags == 0);
+    unfullscreens++;
+    window_flags &= ~0x1001u;
+    return 0;
 }
 
 // the shell surface made last
@@ -474,6 +507,70 @@ static void test_size_handed_on(void)
     CHECK(resizes == 2 && resized_w == 720 && resized_h == 544);
 }
 
+// luna-surfacemanager's configure makes SDL2 flag the window fullscreen, and
+// SDL2 then only notes a size: the flag goes first. A configure that comes
+// later with the old size is put right at the next present. A window whose mode
+// was asked for full screen keeps its flag, and one that never takes the size
+// is not given it for ever.
+static void test_fullscreen_window(void)
+{
+    close_windows();
+    static char s9;
+    open_window(4, &display_a, &s9);
+    card_fullscreen_mode_set();
+    card_fullscreen_windowed(1);
+    card_fullscreen_presented();
+    struct fake *ss = last_shell_surface();
+    window_flags = 0x1001;                  // SDL_WINDOW_FULLSCREEN_DESKTOP
+    have_w = 1080;
+    have_h = 2018;
+    send_size(ss, 1080, 2400);
+    int before = resizes;
+    card_fullscreen_presented();
+    CHECK(unfullscreens == 1 && have_w == 1080 && have_h == 2400);
+    CHECK(resizes == before + 1);
+    for (int i = 0; i < 100; i++)
+        card_fullscreen_presented();
+    CHECK(resizes == before + 1 && unfullscreens == 1);
+
+    window_flags = 0x1001;                  // the card is activated
+    have_h = 2018;
+    card_fullscreen_presented();
+    CHECK(unfullscreens == 2 && have_h == 2400 && resizes == before + 2);
+
+    for (int i = 0; i < 40; i++) {          // and again and again
+        window_flags = 0x1001;
+        have_h = 2018;
+        card_fullscreen_presented();
+        CHECK(have_h == 2400);
+        card_fullscreen_presented();
+    }
+    have_w = 912;                           // only the width is off
+    card_fullscreen_presented();
+    CHECK(have_w == 1080 && have_h == 2400);
+    CHECK(unfullscreens == 42);             // not for a window without the flag
+
+    card_fullscreen_windowed(0);            // SDL_FULLSCREEN asked for
+    window_flags = 0x1001;
+    send_size(ss, 2400, 1080);
+    before = resizes;
+    for (int i = 0; i < 200; i++)
+        card_fullscreen_presented();
+    CHECK(unfullscreens == 42 && window_flags == 0x1001);
+    CHECK(resizes > before && resizes <= before + 30);
+
+    card_fullscreen_windowed(1);            // a window that takes no size
+    window_flags = 0;
+    stubborn = 1;
+    send_size(ss, 1080, 2400);
+    have_h = 2018;
+    before = resizes;
+    for (int i = 0; i < 200; i++)
+        card_fullscreen_presented();
+    CHECK(resizes > before && resizes <= before + 30);
+    stubborn = 0;
+}
+
 int main(void)
 {
     test_asks_once();
@@ -484,6 +581,7 @@ int main(void)
     test_turned_off();
     test_size_handed_on();
     test_no_shell();
+    test_fullscreen_window();
     printf("test_card_fullscreen: %s (%d failed)\n", failures ? "FAILED" : "ok", failures);
     return failures ? 1 : 0;
 }
