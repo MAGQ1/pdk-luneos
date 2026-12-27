@@ -934,6 +934,7 @@ SDL_Surface *SDL_SetVideoMode(int w, int h, int bpp, uint32_t flags)
     sw_release();
     s_sw_window = s_sw_context = NULL;
     TRACE("SetVideoMode(%d,%d,%d,0x%x)", w, h, sw_begin ? 32 : bpp, flags);
+    card_fullscreen_windowed(!(flags & SDL_FULLSCREEN));
     SDL_Surface *s = real(w, h, sw_begin ? 32 : bpp, flags);
     if (sw_begin) {
         SDL_Surface *screen = s && sw_begin(asked_w, asked_h) ? sw_screen(asked_w, asked_h, bpp) : NULL;

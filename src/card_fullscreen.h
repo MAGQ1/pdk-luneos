@@ -12,6 +12,10 @@
 // A mode was set: its window is asked for full screen at the next present.
 CARD_FS_API void card_fullscreen_mode_set(void);
 
+// Whether that mode's window is a plain one, asked for without SDL_FULLSCREEN:
+// the fullscreen flag the compositor's configure puts on it may be taken off.
+CARD_FS_API void card_fullscreen_windowed(int windowed);
+
 // After a swap or flip: asks for full screen the windows not yet asked, while
 // a mode-set is pending. Cheap when nothing is.
 CARD_FS_API void card_fullscreen_presented(void);

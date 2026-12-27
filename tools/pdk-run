@@ -186,6 +186,10 @@ if [ -n "$PDL_HYBRID_FD" ]; then
     export SDL_VIDEODRIVER="${SDL_VIDEODRIVER:-dummy}"
 fi
 export SDL_VIDEODRIVER="${SDL_VIDEODRIVER:-wayland}"
+# No libdecor: a card has no decorations to draw, and SDL2 holds back every
+# resize of a libdecor window that is not floating, which a card never is, so
+# the window kept the size it had before its card went full screen.
+export SDL_VIDEO_WAYLAND_ALLOW_LIBDECOR="${SDL_VIDEO_WAYLAND_ALLOW_LIBDECOR:-0}"
 # xdg_toplevel.app_id. Left to SDL it is the executable's name, which natively
 # is ld-linux.so.3 for every title; the app id is what the card should carry.
 [ -n "$APP_ID" ] && export SDL_VIDEO_WAYLAND_WMCLASS="${SDL_VIDEO_WAYLAND_WMCLASS:-$APP_ID}"
