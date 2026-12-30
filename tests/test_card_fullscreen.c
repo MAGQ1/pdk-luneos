@@ -206,6 +206,26 @@ static void send_size(void *shell_surface, int32_t w, int32_t h)
     size_h = h;
 }
 
+// And its close, the fourth event.
+static struct fake *close_to;
+static int quits, other_events, poll_from_push;
+
+int SDL_PushEvent(void *event);
+int SDL_PushEvent(void *event)
+{
+    uint32_t type;
+    memcpy(&type, event, sizeof(type));
+    if (type == 0x100)
+        quits++;
+    else
+        other_events++;
+    if (poll_from_push) {           // an event filter that takes events, or draws
+        card_fullscreen_poll();
+        card_fullscreen_presented();
+    }
+    return 1;
+}
+
 int wl_display_dispatch_queue_pending(void *display, void *queue);
 int wl_display_dispatch_queue_pending(void *display, void *queue)
 {
@@ -219,6 +239,12 @@ int wl_display_dispatch_queue_pending(void *display, void *queue)
         memcpy(&f, (const char *)size_to->listener + 2 * sizeof(void (*)(void)), sizeof(f));
         f(size_to->listener_data, size_to, size_w, size_h);
         size_to = NULL;
+    }
+    if (close_to && close_to->queue == queue && !close_to->destroyed && close_to->listener) {
+        void (*f)(void *, void *);
+        memcpy(&f, (const char *)close_to->listener + 3 * sizeof(void (*)(void)), sizeof(f));
+        f(close_to->listener_data, close_to);
+        close_to = NULL;
     }
     return 0;
 }
@@ -571,8 +597,53 @@ static void test_fullscreen_window(void)
     stubborn = 0;
 }
 
+// The card is thrown away while the title presents nothing: it hears of it when
+// it next takes its events, once.
+static void test_closed(void)
+{
+    close_windows();
+    static char s10;
+    open_window(1, &display_a, &s10);
+    card_fullscreen_mode_set();
+    card_fullscreen_presented();
+    struct fake *ss = last_shell_surface();
+    CHECK(shell_surface_for == &s10 && quits == 0);
+    card_fullscreen_poll();
+    CHECK(quits == 0);
+    close_to = ss;
+    card_fullscreen_poll();
+    CHECK(quits == 1);
+    card_fullscreen_poll();
+    card_fullscreen_presented();
+    CHECK(quits == 1);
+    close_to = ss;                          // or at a present, whichever is first
+    card_fullscreen_presented();
+    CHECK(quits == 2);
+    poll_from_push = 1;                     // called again from the push
+    close_to = ss;
+    card_fullscreen_poll();
+    CHECK(quits == 3);
+    poll_from_push = 0;
+    CHECK(other_events == 0 && dispatches_on_default == 0);
+}
+
+// The card turned with the tablet while the title waits for input.
+static void test_size_while_waiting(void)
+{
+    struct fake *ss = last_shell_surface();
+    window_flags = 0;
+    send_size(ss, 2048, 1536);
+    const int before = resizes;
+    card_fullscreen_poll();
+    CHECK(resizes == before + 1 && resized_w == 2048 && resized_h == 1536);
+    card_fullscreen_poll();
+    CHECK(resizes == before + 1);
+}
+
 int main(void)
 {
+    card_fullscreen_poll();                 // before any window: nothing
+    CHECK(dispatches == 0);
     test_asks_once();
     test_new_window();
     test_window_comes_later();
@@ -582,6 +653,8 @@ int main(void)
     test_size_handed_on();
     test_no_shell();
     test_fullscreen_window();
+    test_closed();
+    test_size_while_waiting();
     printf("test_card_fullscreen: %s (%d failed)\n", failures ? "FAILED" : "ok", failures);
     return failures ? 1 : 0;
 }

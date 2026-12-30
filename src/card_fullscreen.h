@@ -20,6 +20,10 @@ CARD_FS_API void card_fullscreen_windowed(int windowed);
 // a mode-set is pending. Cheap when nothing is.
 CARD_FS_API void card_fullscreen_presented(void);
 
+// When the title takes its events: hands on what the compositor told the card,
+// its size and its close (as SDL_QUIT), for a title that presents nothing now.
+CARD_FS_API void card_fullscreen_poll(void);
+
 // What it did, for tests and PDK_SHIM_DEBUG: surfaces asked for full screen.
 CARD_FS_API int card_fullscreen_asked(void);
 

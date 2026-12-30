@@ -1212,6 +1212,7 @@ int SDL_PollEvent(void *event)
     if (!real) real = (pollevent_fn)dlsym(RTLD_NEXT, "SDL_PollEvent");
     if (!real) return 0;
 
+    card_fullscreen_poll();
     for (;;) {
         int r = real(event);
         if (r > 0) { fix_event_coords(event); note_taken(event); trace_event(event, "PollEvent"); }
@@ -1228,6 +1229,7 @@ int SDL_WaitEvent(void *event)
     if (!real) real = (waitevent_fn)dlsym(RTLD_NEXT, "SDL_WaitEvent");
     if (!real) return 0;
 
+    card_fullscreen_poll();     // and sdl12-compat waits in SDL_PollEvent, above
     for (;;) {
         int r = real(event);
         if (r > 0) { fix_event_coords(event); note_taken(event); trace_event(event, "WaitEvent"); }
@@ -1257,6 +1259,7 @@ int SDL_PeepEvents(void *events, int numevents, int action, uint32_t mask)
     }
     if (!real)
         return -1;
+    card_fullscreen_poll();
     const int r = real(events, numevents, action, mask);
     if (events && (action == SDL12_PEEKEVENT || action == SDL12_GETEVENT))
         for (int i = 0; i < r && i < numevents; i++) {
