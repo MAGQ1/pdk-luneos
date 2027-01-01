@@ -1239,6 +1239,38 @@ int SDL_WaitEvent(void *event)
     }
 }
 
+// The title quits video, or all of SDL: SDL2 closes its Wayland connection
+// then, so what the card's full screen made on it goes first. A title may quit
+// and set a mode again; that starts afresh.
+#define SDL12_INIT_VIDEO 0x20u
+
+void SDL_QuitSubSystem(uint32_t flags)
+{
+    typedef void (*quitsub_fn)(uint32_t);
+    static quitsub_fn real;
+    if (!real) {
+        void *sym = dlsym(RTLD_NEXT, "SDL_QuitSubSystem");
+        memcpy(&real, &sym, sizeof(real));
+    }
+    if (flags & SDL12_INIT_VIDEO)
+        card_fullscreen_video_quit();
+    if (real)
+        real(flags);
+}
+
+void SDL_Quit(void)
+{
+    typedef void (*quit_fn)(void);
+    static quit_fn real;
+    if (!real) {
+        void *sym = dlsym(RTLD_NEXT, "SDL_Quit");
+        memcpy(&real, &sym, sizeof(real));
+    }
+    card_fullscreen_video_quit();
+    if (real)
+        real();
+}
+
 // SDL 1.2's SDL_Event: its largest members are the keyboard event (20 bytes)
 // and, with 64-bit pointers, the user event (24).
 struct sdl12_user_event { uint8_t type; int code; void *data1, *data2; };

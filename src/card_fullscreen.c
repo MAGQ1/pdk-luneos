@@ -42,7 +42,14 @@
 // not through xdg_toplevel, so SDL2 never hears of it: it is handed on as the
 // SDL_QUIT a title was sent on webOS. A title in the card view may present
 // nothing, so the queue is looked at when it takes its events as well, not only
-// after a present (card_fullscreen_poll).
+// after a present (card_fullscreen_poll). A window that did not take a size
+// is given it again at a present only, so that a title draining its events
+// does not use the tries up within one frame.
+//
+// SDL2 closes its Wayland connection when the title quits the video subsystem,
+// and our proxies and queue are of that connection: they go first
+// (card_fullscreen_video_quit), or the next look at the queue would be at a
+// display that is freed.
 //
 // PDK_NO_FULLSCREEN, set to anything but "0", leaves the card as it is.
 
@@ -229,6 +236,7 @@ static void *s_display;         // where the state below belongs
 static void *s_queue, *s_shell;
 static int s_closed;            // the compositor asked for the card's end
 static int s_busy;              // one thread at a time in here
+static int s_gone;              // the video subsystem was quit while in here
 static int s_no_shell;          // that display has no wl_webos_shell
 // a surface asked already: its shell surface, its SDL2 window's id, and the
 // size the compositor last gave it (card_w > 0 once it has), with how many more
@@ -419,12 +427,15 @@ void card_fullscreen_windowed(int windowed)
 }
 
 // Hand each size the compositor gave on to the window still on that surface,
-// until the window has it.
-static void resize_windows(void)
+// until the window has it. Between presents only a size that has just come is
+// handed on: whether the window took it is looked at after a present.
+static void resize_windows(int presented)
 {
     for (int i = 0; i < MAX_WINDOWS; i++) {
         struct asked *a = &s_slots[i];
         if (a->card_w <= 0 || a->resizes <= 0)
+            continue;
+        if (!presented && a->resizes < MAX_RESIZES)
             continue;
         const int w = a->card_w, h = a->card_h;
         void *window = sdl.window_from_id ? sdl.window_from_id(a->window_id) : NULL;
@@ -455,12 +466,12 @@ static void resize_windows(void)
 }
 
 // What came for our proxies.
-static void take_events(void)
+static void take_events(int presented)
 {
     if (!s_queue || !s_display)
         return;
     (void)wl.dispatch_queue_pending(s_display, s_queue);
-    resize_windows();
+    resize_windows(presented);
     if (s_closed) {
         s_closed = 0;
         // SDL2's SDL_Event is 56 bytes: the type, then the time it fills in
@@ -481,23 +492,54 @@ static int enter(void)
     return !__atomic_exchange_n(&s_busy, 1, __ATOMIC_ACQUIRE);
 }
 
+// The display's state, let go of without a call to libwayland: for a display
+// that may be closed already.
+static void abandon_display(void)
+{
+    memset(s_slots, 0, sizeof(s_slots));
+    s_shell = s_queue = NULL;
+    s_no_shell = 0;
+    s_display = NULL;
+}
+
 static void leave(void)
 {
+    if (__atomic_exchange_n(&s_gone, 0, __ATOMIC_ACQ_REL)) {
+        abandon_display();
+        s_pending = 0;
+        s_closed = 0;
+    }
     __atomic_store_n(&s_busy, 0, __ATOMIC_RELEASE);
 }
 
 void card_fullscreen_poll(void)
 {
     if (enter()) {
-        take_events();
+        take_events(0);
         leave();
+    }
+}
+
+void card_fullscreen_video_quit(void)
+{
+    if (enter()) {
+        if (s_display)
+            forget_display();
+        s_pending = 0;
+        s_closed = 0;
+        leave();
+    } else {
+        // from in here, by an event filter of the title's, or while another
+        // thread is: that one lets go when it leaves, and touches no proxy
+        // after the call that brought us here
+        __atomic_store_n(&s_gone, 1, __ATOMIC_RELEASE);
     }
 }
 
 static void presented(void)
 {
-    take_events();
-    if (s_pending <= 0)
+    take_events(1);
+    if (__atomic_load_n(&s_gone, __ATOMIC_ACQUIRE) || s_pending <= 0)
         return;
     s_pending--;
     if (!sdl_found() || !wl_found()) {

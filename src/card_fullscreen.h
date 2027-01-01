@@ -24,6 +24,11 @@ CARD_FS_API void card_fullscreen_presented(void);
 // its size and its close (as SDL_QUIT), for a title that presents nothing now.
 CARD_FS_API void card_fullscreen_poll(void);
 
+// Before the title quits SDL's video subsystem, while the Wayland connection
+// is still open: what was made on it is let go of. A later mode-set starts
+// afresh, on the connection of then.
+CARD_FS_API void card_fullscreen_video_quit(void);
+
 // What it did, for tests and PDK_SHIM_DEBUG: surfaces asked for full screen.
 CARD_FS_API int card_fullscreen_asked(void);
 

@@ -208,7 +208,7 @@ static void send_size(void *shell_surface, int32_t w, int32_t h)
 
 // And its close, the fourth event.
 static struct fake *close_to;
-static int quits, other_events, poll_from_push;
+static int quits, other_events, poll_from_push, video_quit_from_push;
 
 int SDL_PushEvent(void *event);
 int SDL_PushEvent(void *event)
@@ -223,6 +223,8 @@ int SDL_PushEvent(void *event)
         card_fullscreen_poll();
         card_fullscreen_presented();
     }
+    if (video_quit_from_push)       // or one that quits SDL at the SDL_QUIT
+        card_fullscreen_video_quit();
     return 1;
 }
 
@@ -640,9 +642,119 @@ static void test_size_while_waiting(void)
     CHECK(resizes == before + 1);
 }
 
+// A window that takes no size, in a title that takes many events between two
+// presents: the tries are for presents, and are not used up by the events.
+static void test_tries_are_for_presents(void)
+{
+    struct fake *ss = last_shell_surface();
+    window_flags = 0;
+    stubborn = 1;
+    have_w = 720;
+    have_h = 544;
+    send_size(ss, 720, 720);
+    int before = resizes;
+    for (int i = 0; i < 200; i++)
+        card_fullscreen_poll();
+    CHECK(resizes == before + 1);           // handed on once, when it came
+    for (int i = 0; i < 5; i++) {
+        card_fullscreen_presented();
+        for (int j = 0; j < 50; j++)
+            card_fullscreen_poll();
+    }
+    CHECK(resizes == before + 6);           // and once more at each present
+    stubborn = 0;
+    card_fullscreen_presented();
+    CHECK(have_w == 720 && have_h == 720);
+    before = resizes;
+    for (int i = 0; i < 50; i++) {
+        card_fullscreen_poll();
+        card_fullscreen_presented();
+    }
+    CHECK(resizes == before);
+}
+
+static int destroyed_fakes(void)
+{
+    int n = 0;
+    for (int i = 0; i < nfakes; i++)
+        n += fakes[i].destroyed;
+    return n;
+}
+
+// The title quits SDL's video: what was made on that connection goes while it
+// is open, and nothing is looked at on it afterwards. A mode set later starts
+// afresh, on the connection of then.
+static void test_video_quit(void)
+{
+    struct fake *ss = last_shell_surface();
+    struct fake *queue = ss->queue;
+    CHECK(queue && !ss->destroyed && !queue->destroyed);
+    const int asked = card_fullscreen_asked();
+    card_fullscreen_video_quit();
+    CHECK(ss->destroyed && queue->destroyed);
+    close_windows();
+    int before = dispatches;
+    const int gone = destroyed_fakes();
+    close_to = ss;                          // nothing hears it any more
+    for (int i = 0; i < 5; i++) {
+        card_fullscreen_poll();
+        card_fullscreen_presented();
+    }
+    card_fullscreen_video_quit();           // SDL_Quit after SDL_QuitSubSystem
+    CHECK(dispatches == before && destroyed_fakes() == gone && quits == 3);
+    close_to = NULL;
+
+    static char s11, s12;                   // video again, on a new connection
+    const int trips = roundtrips, made = queues_made;
+    open_window(1, &display_b, &s11);
+    card_fullscreen_mode_set();
+    card_fullscreen_presented();
+    struct fake *ss2 = last_shell_surface();
+    CHECK(ss2 != ss && shell_surface_for == &s11 && ss2->display == &display_b);
+    CHECK(roundtrips == trips + 1 && queues_made == made + 1);
+    CHECK(card_fullscreen_asked() == asked + 1);
+
+    // quit from inside, by a filter that is given the SDL_QUIT: the connection
+    // may be closed by the time we are back, so no call is made on it
+    struct fake *queue2 = ss2->queue;
+    video_quit_from_push = 1;
+    close_to = ss2;
+    before = dispatches;
+    const int gone2 = destroyed_fakes();
+    card_fullscreen_poll();
+    video_quit_from_push = 0;
+    CHECK(quits == 4 && dispatches == before + 1);
+    close_windows();
+    close_to = ss2;
+    for (int i = 0; i < 5; i++) {
+        card_fullscreen_poll();
+        card_fullscreen_presented();
+    }
+    CHECK(dispatches == before + 1 && quits == 4);
+    CHECK(destroyed_fakes() == gone2 && !ss2->destroyed && !queue2->destroyed);
+    close_to = NULL;
+
+    open_window(2, &display_a, &s12);       // and video once more
+    card_fullscreen_mode_set();
+    card_fullscreen_presented();
+    CHECK(shell_surface_for == &s12 && card_fullscreen_asked() == asked + 2);
+    CHECK(last_shell_surface() != ss2 && dispatches_on_default == 0);
+
+    card_fullscreen_mode_set();             // quit with a mode-set pending
+    card_fullscreen_video_quit();
+    close_windows();
+    const int surfaces = shell_surfaces;
+    static char s13;
+    open_window(3, &display_b, &s13);       // a window nobody set a mode for
+    card_fullscreen_presented();
+    CHECK(shell_surfaces == surfaces);
+    close_windows();
+}
+
 int main(void)
 {
     card_fullscreen_poll();                 // before any window: nothing
+    card_fullscreen_video_quit();
     CHECK(dispatches == 0);
     test_asks_once();
     test_new_window();
@@ -655,6 +767,8 @@ int main(void)
     test_fullscreen_window();
     test_closed();
     test_size_while_waiting();
+    test_tries_are_for_presents();
+    test_video_quit();
     printf("test_card_fullscreen: %s (%d failed)\n", failures ? "FAILED" : "ok", failures);
     return failures ? 1 : 0;
 }
